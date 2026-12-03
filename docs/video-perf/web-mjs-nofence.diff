@@ -1,0 +1,24 @@
+# Experiment that did not help playback fps (2026-12-03).
+# Do not ship this. Left here so the next agent does not repeat it without new evidence.
+#
+# In the published/bundled sdk/web.mjs (unkernel 0.3.0-261130-3ef745b) the
+# GpuRenderer fence helper is minified as #P. The TypeScript source is
+# js/core/gl-gpu.ts, method GpuRenderer.#fence().
+#
+# Source-equivalent change in #fence, after the TRANSFER_FROM_HOST_3D early
+# return and before computing `need`:
+#
+#   if (type === GPU_CMD.TRANSFER_TO_HOST_3D && !this.#strict) {
+#       return reply;
+#   }
+#
+# Bundled web.mjs (one occurrence):
+
+--- a/sdk/web.mjs
++++ b/sdk/web.mjs
+@@ -0,0 +1,2 @@
+-if(e===q.TRANSFER_FROM_HOST_3D&&(this.#E=r,!this.#v))return t;
++if(e===q.TRANSFER_FROM_HOST_3D&&(this.#E=r,!this.#v))return t;if(e===q.TRANSFER_TO_HOST_3D&&!this.#v){this.stats.fastTransfers=(this.stats.fastTransfers|0)+1;return t}
+#
+# Minified names in that bundle: #P = #fence, #E = #floor, #v = #strict,
+# #T = #hold (the last present's fence), #U = #done, #W = #later, #G = #poll.

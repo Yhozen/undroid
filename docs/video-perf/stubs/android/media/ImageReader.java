@@ -1,0 +1,1 @@
+package android.media; public class ImageReader { public static ImageReader newInstance(int w,int h,int f,int m,long u){return null;} public android.view.Surface getSurface(){return null;} public Image acquireNextImage(){return null;} public void close(){} }

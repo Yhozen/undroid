@@ -1,0 +1,1 @@
+package android.media; public class ImageWriter { public static ImageWriter newInstance(android.view.Surface s,int m,int f){return null;} public Image dequeueInputImage(){return null;} public void queueInputImage(Image i){} public void close(){} }
