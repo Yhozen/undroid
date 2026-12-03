@@ -5,5 +5,4 @@ public class Binder implements IBinder {
   public Binder() {}
   public void attachInterface(IInterface owner, String descriptor) {}
   protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException { return false; }
-  public static final void joinThreadPool() {}
 }

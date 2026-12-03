@@ -1,15 +1,31 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 # Build ../android-audio-hal.so.gz: audio.primary.default.so for arm64
-# Android, which android-audio.sh puts over the image's stub HAL. Needs clang
-# and lld (any recent LLVM; CLANG=/path/to/clang, LLD=/path/to/ld.lld). The
-# HAL links libc and liblog only: empty stand-ins with those sonames and the
-# symbols it uses are made here, so nothing from Android is needed to build.
+# Android, which android-media.sh puts over the image's stub HAL. Needs clang
+# and lld (CLANG=/path/to/clang, LLD=/path/to/ld.lld). The HAL links libc and
+# liblog only: empty stand-ins with those sonames and the symbols it uses are
+# made here, so nothing from Android is needed to build.
 #   docker/audio-hal/build.sh
+#
+# The committed android-audio-hal.so.gz was built with (Debian's LLVM 23
+# packages, clang-23 and lld-23, from /usr/lib/llvm-23/bin):
+#   clang    Debian clang version 23.1.8 (++20261201073837+07d1eed783f3-1~exp1~20261201193948.103)
+#   ld.lld   Debian LLD 23.1.8 (compatible with GNU linkers)
+#   gzip     gzip 1.13
+# Another clang or lld builds a working HAL that differs byte for byte (the
+# script says so). With these versions the output is the same every time.
 set -e
 here=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 CLANG=${CLANG:-clang}
 LLD=${LLD:-ld.lld}
+want_clang='Debian clang version 23.1.8 (++20261201073837+07d1eed783f3-1~exp1~20261201193948.103)'
+want_lld='Debian LLD 23.1.8 (compatible with GNU linkers)'
+have_clang=$($CLANG --version | head -n 1)
+have_lld=$($LLD --version | head -n 1)
+echo "clang:  $have_clang"
+echo "ld.lld: $have_lld"
+[ "$have_clang" = "$want_clang" ] && [ "$have_lld" = "$want_lld" ] ||
+	echo "note: not the toolchain the committed file was built with (see above); the result will differ byte for byte" >&2
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 target=--target=aarch64-linux-android33
