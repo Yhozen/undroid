@@ -9,9 +9,16 @@
  * which has libc and liblog and no tinyalsa, so it speaks ALSA through
  * ioctl()s itself. Input stays a stub: silence, at the pace of the clock.
  *
+ * The image's audio_policy_configuration.xml has one output on this HAL
+ * ("primary output": AUDIO_OUTPUT_FLAG_PRIMARY, 48 kHz stereo 16-bit) and
+ * one mono input. The sound card is one device that one stream can have
+ * open, so streams with flags that profile does not have (direct, offload,
+ * MMAP, ...) are refused and the policy falls back to the mixer's output.
+ *
  * Built with build.sh. The HAL structs (hardware/audio.h, LP64) and the
  * ALSA uapi it needs are written out below, so the build needs no Android
- * or kernel headers; check-abi.c compares the ALSA part with the host's.
+ * or kernel headers; check-abi.sh (with abi-dump.c) compares the ALSA part
+ * with the host's.
  */
 #include <stdint.h>
 #include <stddef.h>
@@ -129,7 +136,9 @@ struct audio_hw_device {
 #define CHANNELS 2
 #define FRAME_BYTES 4
 #define PERIOD 960          /* 20 ms */
-#define PERIODS 4
+#define PERIODS 4           /* asked for exactly: the buffer is PERIOD * PERIODS frames */
+/* audio_output_flags_t: PRIMARY (the policy's output), FAST and DEEP_BUFFER (plain PCM mixer outputs) */
+#define OUT_FLAGS_MIXER (0x2u | 0x4u | 0x8u)
 #define CARD_PATH "/dev/snd/pcmC0D0p"
 
 struct uout {
@@ -139,6 +148,7 @@ struct uout {
 	int64_t clock0_us;      /* pacing: when frame `paced0` should play */
 	uint64_t paced0;
 	int warned;
+	unsigned buffer_frames; /* the card's buffer, read back from HW_PARAMS (what the latency is from) */
 };
 
 static int64_t now_us(void) { struct timespec_ t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000LL + t.tv_nsec / 1000; }
@@ -150,9 +160,6 @@ static void mask_set(struct snd_pcm_hw_params *p, int n, unsigned bit) {
 static void interval_set(struct snd_pcm_hw_params *p, int n, unsigned v) {
 	struct snd_interval *i = &p->intervals[n - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL];
 	i->min = v; i->max = v; i->integer = 1;
-}
-static void interval_min(struct snd_pcm_hw_params *p, int n, unsigned v) {
-	struct snd_interval *i = &p->intervals[n - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL]; i->min = v;
 }
 
 static int pcm_open(struct uout *o) {
@@ -173,10 +180,11 @@ static int pcm_open(struct uout *o) {
 	interval_set(&p, SNDRV_PCM_HW_PARAM_FRAME_BITS, 32);
 	interval_set(&p, SNDRV_PCM_HW_PARAM_CHANNELS, CHANNELS);
 	interval_set(&p, SNDRV_PCM_HW_PARAM_RATE, RATE);
-	interval_min(&p, SNDRV_PCM_HW_PARAM_PERIOD_SIZE, PERIOD);
-	interval_min(&p, SNDRV_PCM_HW_PARAM_PERIODS, 2);
+	interval_set(&p, SNDRV_PCM_HW_PARAM_PERIOD_SIZE, PERIOD);
+	interval_set(&p, SNDRV_PCM_HW_PARAM_PERIODS, PERIODS);
 	if (ioctl(fd, SNDRV_PCM_IOCTL_HW_PARAMS, &p) < 0) {
-		/* retry with only the essentials (the device decides the buffer) */
+		/* retry with only the essentials (the device decides the buffer; the
+		 * latency then comes from what it grants) */
 		int e = *__errno();
 		memset(&p, 0, sizeof p);
 		for (int n = SNDRV_PCM_HW_PARAM_FIRST_MASK; n <= SNDRV_PCM_HW_PARAM_LAST_MASK; n++) {
@@ -196,9 +204,14 @@ static int pcm_open(struct uout *o) {
 		}
 	}
 	if (ioctl(fd, SNDRV_PCM_IOCTL_PREPARE) < 0) { if (!o->warned++) LOGW("PREPARE: errno %d", *__errno()); close(fd); return -1; }
-	LOGI("opened %s: 48000 Hz stereo s16, period %u x %u", CARD_PATH,
-	     p.intervals[SNDRV_PCM_HW_PARAM_PERIOD_SIZE - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min,
-	     p.intervals[SNDRV_PCM_HW_PARAM_PERIODS - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min);
+	/* the kernel narrowed `p` to what it granted: the buffer, in frames */
+	unsigned period = p.intervals[SNDRV_PCM_HW_PARAM_PERIOD_SIZE - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min;
+	unsigned periods = p.intervals[SNDRV_PCM_HW_PARAM_PERIODS - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min;
+	unsigned buffer = p.intervals[SNDRV_PCM_HW_PARAM_BUFFER_SIZE - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min;
+	if (!buffer) buffer = period * periods;
+	if (buffer) o->buffer_frames = buffer;
+	LOGI("opened %s: 48000 Hz stereo s16, period %u x %u, buffer %u frames (%u ms)", CARD_PATH,
+	     period, periods, o->buffer_frames, o->buffer_frames * 1000 / RATE);
 	o->fd = fd; o->warned = 0;
 	o->clock0_us = now_us(); o->paced0 = o->written;
 	return 0;
@@ -219,7 +232,10 @@ static int out_set_device(struct audio_stream *s, uint32_t d) { return 0; }
 static int out_set_parameters(struct audio_stream *s, const char *kv) { return 0; }
 static char *out_get_parameters(const struct audio_stream *s, const char *k) { return strdup(""); }
 static int out_effect(const struct audio_stream *s, void *e) { return 0; }
-static uint32_t out_get_latency(const struct audio_stream_out *s) { return PERIOD * PERIODS * 1000 / RATE + 60; /* + the page's ~60 ms */ }
+static uint32_t out_get_latency(const struct audio_stream_out *s) {
+	/* the card's buffer as granted (as asked for before the first open), plus the page's ~60 ms */
+	return ((const struct uout *)s)->buffer_frames * 1000 / RATE + 60;
+}
 static int out_set_volume(struct audio_stream_out *s, float l, float r) { return -ENOSYS; }
 
 static ssize_t out_write(struct audio_stream_out *s, const void *buf, size_t bytes) {
@@ -263,16 +279,30 @@ static int out_get_presentation_position(const struct audio_stream_out *s, uint6
 }
 
 /* ---- input: stub (silence, fake timing), as AOSP's default ---- */
-struct uin { struct audio_stream_in s; int64_t last_us; uint32_t rate, mask; };
+struct uin { struct audio_stream_in s; int64_t last_us; uint32_t rate, mask, format; unsigned frame_bytes; };
+/* bytes of one frame from the stream's channel mask and format (audio_bytes_per_sample, audio_channel_count_from_in_mask) */
+static unsigned in_frame_bytes(uint32_t mask, uint32_t format) {
+	unsigned ch = 0, bps;
+	for (uint32_t m = mask & 0x3fffffffu; m; m &= m - 1) ch++; /* positional masks and index masks (bit 31) */
+	if (!ch) ch = 2;
+	if (format & 0xff000000u) format = AUDIO_FORMAT_PCM_16_BIT; /* not PCM: treated as 16-bit */
+	switch (format) {
+	case 0x2: bps = 1; break;             /* PCM_8_BIT */
+	case 0x6: bps = 3; break;             /* PCM_24_BIT_PACKED */
+	case 0x3: case 0x4: case 0x5: bps = 4; break; /* PCM_32_BIT, PCM_8_24_BIT, PCM_FLOAT */
+	default: bps = 2; break;              /* PCM_16_BIT */
+	}
+	return ch * bps;
+}
 static uint32_t in_get_sample_rate(const struct audio_stream *s) { return ((const struct uin *)s)->rate; }
 static int in_set_sample_rate(struct audio_stream *s, uint32_t r) { ((struct uin *)s)->rate = r; return 0; }
-static size_t in_get_buffer_size(const struct audio_stream *s) { const struct uin *i = (const struct uin *)s; return i->rate / 50 * 4; }
+static size_t in_get_buffer_size(const struct audio_stream *s) { const struct uin *i = (const struct uin *)s; return i->rate / 50 * i->frame_bytes; }
 static uint32_t in_get_channels(const struct audio_stream *s) { return ((const struct uin *)s)->mask; }
 static int in_standby(struct audio_stream *s) { ((struct uin *)s)->last_us = 0; return 0; }
 static int in_set_gain(struct audio_stream_in *s, float g) { return 0; }
 static ssize_t in_read(struct audio_stream_in *s, void *buf, size_t bytes) {
 	struct uin *i = (struct uin *)s;
-	int64_t now = now_us(), need = (int64_t)(bytes / 4) * 1000000 / (i->rate ? i->rate : RATE);
+	int64_t now = now_us(), need = (int64_t)(bytes / i->frame_bytes) * 1000000 / (i->rate ? i->rate : RATE);
 	int64_t el = i->last_us ? now - i->last_us : 0, sl = need - el;
 	if (sl > 0) usleep((unsigned)sl); else sl = 0;
 	i->last_us = now + sl;
@@ -285,6 +315,13 @@ static uint32_t in_get_input_frames_lost(struct audio_stream_in *s) { return 0; 
 static int adev_open_output_stream(struct audio_hw_device *dev, int handle, uint32_t devices, uint32_t flags,
                                    struct audio_config *cfg, struct audio_stream_out **out, const char *address) {
 	*out = 0;
+	/* the policy's one output on this HAL is a PCM mixer output; the others
+	 * (direct, offload, MMAP, VoIP, ...) are not supported: the policy then
+	 * falls back to the mixer's */
+	if (flags & ~OUT_FLAGS_MIXER) {
+		LOGI("open_output: flags %x not supported (only %x): refused", flags, OUT_FLAGS_MIXER);
+		return -EINVAL;
+	}
 	if ((cfg->sample_rate && cfg->sample_rate != RATE) || (cfg->format && cfg->format != AUDIO_FORMAT_PCM_16_BIT) ||
 	    (cfg->channel_mask && cfg->channel_mask != AUDIO_CHANNEL_OUT_STEREO)) {
 		LOGI("open_output: %u Hz mask %x format %x flags %x: suggesting 48000/stereo/16", cfg->sample_rate, cfg->channel_mask, cfg->format, flags);
@@ -294,6 +331,7 @@ static int adev_open_output_stream(struct audio_hw_device *dev, int handle, uint
 	struct uout *o = calloc(1, sizeof *o);
 	if (!o) return -ENOMEM;
 	o->fd = -1;
+	o->buffer_frames = PERIOD * PERIODS; /* until the card has been opened and says */
 	o->s.common.get_sample_rate = out_get_sample_rate; o->s.common.set_sample_rate = out_set_sample_rate;
 	o->s.common.get_buffer_size = out_get_buffer_size; o->s.common.get_channels = out_get_channels;
 	o->s.common.get_format = out_get_format; o->s.common.set_format = out_set_format;
@@ -316,6 +354,8 @@ static int adev_open_input_stream(struct audio_hw_device *dev, int handle, uint3
 	if (!i) return -ENOMEM;
 	i->rate = cfg->sample_rate ? cfg->sample_rate : RATE; i->mask = cfg->channel_mask ? cfg->channel_mask : AUDIO_CHANNEL_IN_STEREO;
 	if (cfg->format && cfg->format != AUDIO_FORMAT_PCM_16_BIT) { cfg->format = AUDIO_FORMAT_PCM_16_BIT; free(i); return -EINVAL; }
+	i->format = AUDIO_FORMAT_PCM_16_BIT;
+	i->frame_bytes = in_frame_bytes(i->mask, i->format);
 	i->s.common.get_sample_rate = in_get_sample_rate; i->s.common.set_sample_rate = in_set_sample_rate;
 	i->s.common.get_buffer_size = in_get_buffer_size; i->s.common.get_channels = in_get_channels;
 	i->s.common.get_format = out_get_format; i->s.common.set_format = out_set_format;
@@ -340,7 +380,8 @@ static int adev_get_mic_mute(const struct audio_hw_device *d, bool *m) { return 
 static int adev_set_parameters(struct audio_hw_device *d, const char *kv) { return 0; }
 static char *adev_get_parameters(const struct audio_hw_device *d, const char *k) { return strdup(""); }
 static size_t adev_get_input_buffer_size(const struct audio_hw_device *d, const struct audio_config *c) {
-	return (c->sample_rate ? c->sample_rate : RATE) / 50 * 4;
+	return (c->sample_rate ? c->sample_rate : RATE) / 50 *
+	       in_frame_bytes(c->channel_mask ? c->channel_mask : AUDIO_CHANNEL_IN_STEREO, c->format ? c->format : AUDIO_FORMAT_PCM_16_BIT);
 }
 static int adev_dump(const struct audio_hw_device *d, int fd) { return 0; }
 static int adev_close(struct hw_device_t *d) { free(d); return 0; }

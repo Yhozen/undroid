@@ -22,6 +22,7 @@ struct snd_interval { unsigned int min, max; unsigned int openmin : 1, openmax :
 #define SNDRV_PCM_HW_PARAM_RATE 11
 #define SNDRV_PCM_HW_PARAM_PERIOD_SIZE 13
 #define SNDRV_PCM_HW_PARAM_PERIODS 15
+#define SNDRV_PCM_HW_PARAM_BUFFER_SIZE 17
 #define SNDRV_PCM_HW_PARAM_LAST_INTERVAL 19
 struct snd_pcm_hw_params {
 	unsigned int flags;
