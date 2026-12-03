@@ -43,6 +43,7 @@ How to build the kernel and the Waydroid images is [docker/README.md](docker/REA
 | `mem=1024` or `mem=2048` | guest RAM in MiB. Default 1024. |
 | `net=0` | do not attach a network relay |
 | `wayland=0` | scan out through KMS instead of Wayland |
+| `codec2=1` | turn on Codec2 video decoders (see [docker/README.md](docker/README.md#video-and-audio-playback-2026-12-03)); off by default |
 | `idle=1` | draw the page and do not boot |
 
 ## What is in the box

@@ -8,8 +8,9 @@
 //
 // Query: cpus= (2 or 4, default 4), mem= (MiB, 1024 or 2048, default 1024),
 // wait= (seconds android-init.sh waits, 1800), idle=1 (draw the page, do not
-// boot), net=0 (no relay; default on), wayland=0, autotap=, installapk=,
-// data=idb and nettest= (tests).
+// boot), net=0 (no relay; default on), wayland=0, codec2=1 (video decoders,
+// off by default: docker/README.md), autotap=, installapk=, data=idb and
+// nettest= (tests).
 import { createKernel, createAudioOut, domCodeToLinux, BTN_LEFT, opfsAvailable, dataDiskInfo, encodeKwsparse } from "./sdk/web.mjs";
 
 const q = new URLSearchParams(location.search);
@@ -617,7 +618,9 @@ async function main() {
 		return ui.error("No WebGL 2", "Android's graphics run on WebGL 2, which this browser has turned off or does not have. Check that hardware acceleration is on.");
 	ui.stage("Preparing storage…", 3);
 	const useWayland = q.get("wayland") !== "0";
-	log(`isolated=${crossOriginIsolated} cpus=${cpus} mem=${mem}MiB net=${guestNet() === "1" ? "on" : "off"} wayland=${useWayland}`);
+	// codec2=1: Codec2 video decoders in the guest (android-media.sh). Off by default.
+	const codec2 = q.get("codec2") === "1";
+	log(`isolated=${crossOriginIsolated} cpus=${cpus} mem=${mem}MiB net=${guestNet() === "1" ? "on" : "off"} wayland=${useWayland} codec2=${codec2}`);
 	const abs = (p) => new URL(p, location.href).href;
 	const img = await imageUrls();
 	if (!img.hosted) {
@@ -775,7 +778,7 @@ async function main() {
 	};
 	setTimeout(watchBoot, 8_000);
 	const wait = Number(q.get("wait") || 1800);
-	exec(`LOG_LINES=1 ANDROID_WAYLAND=${useWayland ? 1 : 0} /mnt/host/android-init.sh ${wait} > /tmp/init-report.txt 2>&1`)
+	exec(`LOG_LINES=1 ANDROID_WAYLAND=${useWayland ? 1 : 0} UNDROID_CODEC2=${codec2 ? 1 : 0} /mnt/host/android-init.sh ${wait} > /tmp/init-report.txt 2>&1`)
 		.then((r) => log(`android-init.sh ended: exit ${r.exitCode}`)).catch((e) => log(`init: ${e}`));
 	vm.gl?.ready?.then((r) => log(`GL renderer: ${r}`)).catch((e) => log(`GL: ${e}`));
 }

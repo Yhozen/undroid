@@ -390,21 +390,35 @@ template download); IndexedDB fallback; a second tab refused.
 `android-media.sh` (run by `android-init.sh` before Android's init) makes
 apps that play media work:
 
-- **Decoders.** Codec2 is on (`debug.stagefright.ccodec=4`) and its buffers
-  come from gralloc BLOB buffers (`debug.stagefright.c2-poolmask=851968`):
-  the kernel has no ION or dma-buf heaps. They decode in software
-  (`c2.android.avc.decoder`, ...), so 1080p is slow on the emulated CPU.
-- **`media.resource_manager`.** mediaserver is gone with the 32-bit strip
-  and codecs register with it, so `resource-manager-stub/` is a small Java
-  service that answers every call with success. `build.sh` there makes
-  `android-media-rm.dex.gz`.
+- **Decoders (opt in).** Codec2 is on (`debug.stagefright.ccodec=4`) and its
+  buffers come from gralloc BLOB buffers
+  (`debug.stagefright.c2-poolmask=851968`): the kernel has no ION or dma-buf
+  heaps. They decode in software (`c2.android.avc.decoder`, ...), so 1080p is
+  slow on the emulated CPU. This is off by default, because the picture
+  also needs `patches/unkernel/0003`, which the `unkernel` package from npm
+  does not have yet; with it video stays black. Turn it on with `?codec2=1`
+  on the page (the page then starts `android-init.sh` with
+  `UNDROID_CODEC2=1`), once the SDK the page uses has the patch. Without it,
+  apps that find no decoder behave as before.
+- **`media.resource_manager` (with the decoders).** mediaserver is gone with
+  the 32-bit strip and codecs register with it, so `resource-manager-stub/`
+  is a small Java service that answers every call with success. `build.sh`
+  there makes `android-media-rm.dex.gz`. It is only set up with
+  `UNDROID_CODEC2=1`.
 - **Audio.** The page gives the kernel a sound card (`createAudioOut`,
   Web Audio) and `audio-hal/` is an `audio.primary` HAL that writes
   audioserver's output to `/dev/snd/pcmC0D0p`. `build.sh` there (clang and
   lld) makes `android-audio-hal.so.gz`. The stub HAL in `vendor.img` is
   bound over, so the image needs no rebuild. Browsers start audio at the
-  first click, tap or key press on the page.
-- Black video also needed `patches/unkernel/0003` (above).
+  first click, tap or key press on the page. The image's
+  `audio_policy_configuration.xml` has one output on this HAL (`primary
+  output`, 48 kHz stereo 16-bit) and a mono input; the HAL refuses streams
+  with direct, offload, MMAP and the other flags that profile does not
+  have, so audioserver falls back to the mixer's. The card is one device:
+  a second mixer output open at the same time would find it busy and play
+  silence.
+- Black video also needs `patches/unkernel/0003` (above).
 
 The two `.gz` files are built from their sources, like `hello.dex`; run the
-`build.sh` scripts after changing either.
+`build.sh` scripts after changing either. Each `build.sh` records the tool
+versions the committed file was built with.
