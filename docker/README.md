@@ -42,7 +42,9 @@ The patches:
 - `patches/unkernel/0003`: virtio-gpu fits a transfer box to its resource.
   gralloc's BLOB buffers (video decoders' output) are a 4096-wide texture
   transferred as one row of their size in bytes; the renderer rejects that
-  and fails every later transfer of the process (black video). A change to
+  and fails every later transfer of the process (black video). The row is
+  sent as the texture's rows plus, when the size is not a multiple of 4096,
+  a last partial row (only for a box at 0,0; others are cut). A change to
   the SDK (`js/core/gl-gpu.ts`), so it takes effect in a `unkernel` build
   made from the patched source, not in the npm package's `dist`.
 - `patches/kernel/0001-0003` (both kernels): a park point for kauditd, the
